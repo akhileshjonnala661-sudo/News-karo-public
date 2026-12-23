@@ -12,7 +12,8 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 BRAND = "News Karo by Akhilesh Jonnala"
-UA = "NewsKaro/0.1 (+by Akhilesh Jonnala; creator news discovery; contact via owner)"
+VERSION = "v1.1"
+UA = "NewsKaro/1.1 (+by Akhilesh Jonnala; creator news discovery; contact via owner)"
 HOME = Path(os.environ.get("NEWS_KARO_HOME", Path.home() / "workspace" / "news-karo"))
 STORE = HOME / "stories.json"
 
@@ -30,6 +31,23 @@ FEEDS = [
 ]
 HN_QUERY = "AI video"
 GDELT_QUERY = '(AI video OR "video editing" OR CapCut OR Claude OR Gemini) sourcelang:english'
+
+# Competitor watchlist (phase 2, v1.1). Editable: $NEWS_KARO_HOME/watchlist.json
+# (run `news-karo competitors --init-watchlist`), or $NEWS_KARO_WATCHLIST.
+# Only channel IDs verified from public sources are enabled. Entries with
+# enabled=false are placeholders: add the UC... channel ID (YouTube channel
+# page -> About -> Share channel -> Copy channel ID), set enabled=true.
+DEFAULT_WATCHLIST = [
+  {"name":"Vaibhav Sisinty","handle":"@vaibhavsisinty","channel_id":"UClXAalunTPaX1YV185DWUeg","enabled":True,
+   "note":"Indian AI creator; channel ID verified from public sources 2026-12-23."},
+  {"name":"Vamsi Bhavani","handle":"@vamsibhavani","channel_id":"UC4fxiAHHYmtQB4QYT41isnA","enabled":True,
+   "note":"Telugu tech/AI news; channel ID verified from public sources 2026-12-23."},
+  {"name":"AI Telugu","handle":"@AITelugu","channel_id":"","enabled":False,
+   "note":"PLACEHOLDER: Telugu AI news channel; add UC... channel ID and set enabled=true."},
+  {"name":"Aasil Khan","handle":"@aasil_khan_","channel_id":"","enabled":False,
+   "note":"PLACEHOLDER: Indian video-editing/AI creator; add UC... channel ID and set enabled=true."},
+]
+WATCHLIST = Path(os.environ.get("NEWS_KARO_WATCHLIST", HOME / "watchlist.json"))
 
 SEED = [
     {"id":"claude-5-6-telugu","title":"Claude Opus/Sonnet 5.6 launched; Telugu voice/dictation reported in beta",
@@ -115,6 +133,10 @@ def score(s):
     if s.get("primary"): total+=12; reasons.append("+12 primary/official source")
     else: total-=6; reasons.append("-6 no primary source yet")
     for u in s.get("unverified",[]): total-=4; reasons.append("-4 unverified: "+u[:70])
+    comp=s.get("competitor") or {}
+    if comp.get("status")=="ALREADY POSTED":
+        n=len(comp.get("matches",[])); pen=-25 if n>=3 else -15
+        total+=pen; reasons.append(f"{pen:+d} competitor already posted ({n} match(es) in {comp.get('window_hours',72)}h - duplicate-late risk)")
     urg={"post-today":12,"today-this-week":8,"this-week":5,"this-week-evergreen":3}.get(s.get("urgency",""),0)
     if urg: total+=urg; reasons.append(f"+{urg} urgency {s.get('urgency')}")
     return max(0,min(100,total)), reasons
@@ -161,6 +183,130 @@ def fetch_gdelt(limit):
       "unverified":["GDELT metadata only; verify on publisher/primary page."],"do_not_claim":[],"urgency":"this-week"}
       for a in data.get("articles",[]) if a.get("title") and a.get("url")]
 
+
+# ---- Competitor-already-posted check (phase 2) ----
+# Public YouTube channel RSS only (keyless). No login scraping, ever.
+# A failed feed => UNKNOWN, never a fake NOT SEEN.
+GENERIC={"launched","launch","reaches","reach","rolls","roll","into","india","indian","telugu","video","videos",
+ "ai","new","news","update","updates","now","free","with","from","this","that","your","you","how","what",
+ "editors","editor","editing","creator","creators","reel","shorts","youtube","instagram","today","week"}
+ENTITIES={"claude","seedance","gemini","chatgpt","openai","anthropic","whatsapp","capcut","runway","meta",
+ "google","premiere","davinci","shreya","ghoshal","cci","muse","sora","veo","kling","elevenlabs","adobe"}
+def story_terms(s):
+    raw=re.findall(r"[a-z]+(?:\.[0-9]+)?|[0-9]+\.[0-9]+",(s.get("title","")+" "+s.get("summary","")).lower())
+    return {w for w in raw if (len(w)>=3 or "." in w) and w not in GENERIC}
+def load_watchlist(path=None):
+    path=Path(path) if path else WATCHLIST
+    if path.exists():
+        try:
+            data=json.loads(path.read_text())
+            return data.get("channels",data) if isinstance(data,dict) else data
+        except Exception as e:
+            print(f"Watchlist {path} unreadable ({e}); using built-in defaults.")
+    return [dict(e) for e in DEFAULT_WATCHLIST]
+def parse_yt_feed(entry):
+    url=entry.get("rss_url") or ("https://www.youtube.com/feeds/videos.xml?channel_id="+urllib.parse.quote(entry.get("channel_id","")))
+    root=ET.fromstring(get(url)); out=[]
+    for it in root.iter():
+        if it.tag.rsplit("}",1)[-1]!="entry": continue
+        d={"channel":entry.get("name",""),"handle":entry.get("handle","")}
+        for c in it.iter():
+            tag=c.tag.rsplit("}",1)[-1]
+            if tag=="title" and c.text: d["title"]=c.text.strip()
+            elif tag=="link" and c.get("href"): d["url"]=c.get("href")
+            elif tag=="published" and c.text: d["published"]=c.text.strip()
+            elif tag=="statistics" and c.get("views"): d["views"]=c.get("views")
+        if d.get("title"): out.append(d)
+    return out
+def parse_dt(x):
+    try: return datetime.fromisoformat((x or "").replace("Z","+00:00"))
+    except Exception: return None
+def match_story(s, items, hours):
+    terms=story_terms(s); cutoff=datetime.now(timezone.utc)-timedelta(hours=hours); matches=[]
+    for it in items:
+        dt=parse_dt(it.get("published"))
+        if dt and dt<cutoff: continue
+        tt={w for w in re.findall(r"[a-z]+(?:\.[0-9]+)?|[0-9]+\.[0-9]+",it["title"].lower())}
+        shared=terms & tt
+        strong = len(shared)>=3 or (shared & ENTITIES and len(shared)>=2) or any("." in w for w in shared) and (shared & ENTITIES)
+        if strong:
+            matches.append({"channel":it["channel"],"handle":it.get("handle",""),"title":it["title"],
+              "url":it.get("url",""),"published":it.get("published",""),"views":it.get("views",""),
+              "shared_terms":sorted(shared)})
+    return matches
+def angle_for(s, status, matches):
+    acct,fmt=route(s)
+    if status=="ALREADY POSTED" and len(matches)>=3:
+        return "kill", "KILL / park it: 3+ creators already posted this in the window. Post only if you have proof nobody else has (own test data, Telugu result, cost breakdown) - otherwise save the slot."
+    if status=="ALREADY POSTED":
+        who=", ".join(sorted({m["channel"] for m in matches}))
+        return "differentiate", (f"DIFFERENTIATE: {who} already posted it. Do not repeat the headline. Your angle for {acct}/{fmt}: "
+          "own on-camera test in Telugu, honest cost/limit/failure shot, and who should skip it. If you cannot add that proof, kill it.")
+    if status=="UNKNOWN":
+        return "proceed-caution", "PROCEED WITH CAUTION: competitor check incomplete (feed failure or no enabled watchlist). Manually check the watchlist channels before filming; do not treat this as 'nobody posted it'."
+    return "proceed", "PROCEED: no watchlist creator seen posting this in the window. Still verify the primary source and post inside the expiry window."
+def check_competitors(stories, watchlist=None, hours=72):
+    wl=watchlist if watchlist is not None else load_watchlist()
+    enabled=[e for e in wl if e.get("enabled") and (e.get("channel_id") or e.get("rss_url"))]
+    items=[]; results=[]; failures=[]
+    for e in enabled:
+        try:
+            got=parse_yt_feed(e); items+=got; results.append((e.get("name","?"),f"OK {len(got)} recent uploads"))
+        except Exception as ex:
+            failures.append({"channel":e.get("name","?"),"error":f"{type(ex).__name__}: {str(ex)[:90]}"})
+            results.append((e.get("name","?"),f"FAIL {type(ex).__name__}: {str(ex)[:90]}"))
+        time.sleep(0.4)
+    for s in stories:
+        matches=match_story(s,items,hours) if items else []
+        status="ALREADY POSTED" if matches else ("UNKNOWN" if (failures or not enabled) else "NOT SEEN")
+        angle,instruction=angle_for(s,status,matches)
+        s["competitor"]={"status":status,"checked_at":now(),"window_hours":hours,"matches":matches,
+          "failures":failures,"channels_checked":[e.get("name","") for e in enabled],
+          "angle":angle,"instruction":instruction}
+        s["score"],s["score_reasons"]=score(s)
+    return results
+def competitor_lines(s):
+    c=s.get("competitor")
+    if not c: return ["- Competitor check: NOT CHECKED - run `news-karo competitors` before filming."]
+    lines=[f"- Competitor check ({c.get('window_hours',72)}h): **{c['status']}** - {c.get('instruction','')}"]
+    for m in c.get("matches",[]):
+        v=f" | views {m['views']}" if m.get("views") else ""
+        lines.append(f"  - {m['channel']} {m.get('handle','')} | {m.get('published','')} | {m['title']}{v} | {m.get('url','')}")
+    for f in c.get("failures",[]): lines.append(f"  - feed FAIL {f['channel']}: {f['error']}")
+    return lines
+def cmd_competitors(a):
+    if a.init_watchlist:
+        HOME.mkdir(parents=True,exist_ok=True)
+        if WATCHLIST.exists() and not a.force:
+            print(f"Watchlist already exists: {WATCHLIST} (use --force to overwrite)"); return 1
+        WATCHLIST.write_text(json.dumps({"channels":DEFAULT_WATCHLIST},indent=2,ensure_ascii=False))
+        print(f"Editable watchlist written: {WATCHLIST}")
+        print("Add a channel: name + handle + UC... channel ID (channel page -> About -> Share -> Copy channel ID), enabled=true.")
+        return 0
+    stories=load()
+    if not stories: print("No stories yet. Run `news-karo seed` or `news-karo fetch` first."); return 1
+    if a.story:
+        s=find(a.story)
+        if not s: print("Story not found."); return 1
+        targets=[s]
+    else:
+        targets=ranked()[:a.top]
+    wl=load_watchlist(a.watchlist)
+    results=check_competitors(targets,wl,hours=a.hours)
+    # persist competitor results back onto the full board
+    by_id={s["id"]:s for s in targets}
+    board=load()
+    for s in board:
+        if s["id"] in by_id: s["competitor"]=by_id[s["id"]]["competitor"]; s["score"],s["score_reasons"]=score(s)
+    save(board)
+    print(f"{BRAND} {VERSION} - competitor check, last {a.hours}h, {now()}")
+    for n,r in results: print(f"  {n:22} {r}")
+    if not results: print("  No enabled watchlist channels - every story is UNKNOWN. Run --init-watchlist and enable channels.")
+    for s in sorted(targets,key=lambda x:-x["score"]):
+        print(f"\n[{s['score']}/100] {s['title']}")
+        for line in competitor_lines(s): print(line)
+    print("\nPublic YouTube RSS only; no login scraping. UNKNOWN means the check failed - never read it as NOT SEEN.")
+
 def cmd_fetch(a):
     stories=load(); results=[]
     for name,url,primary in FEEDS:
@@ -201,6 +347,7 @@ def cmd_digest(a):
         for u in s.get("unverified",[]): lines.append(f"- ⚠ UNVERIFIED: {u}")
         for d in s.get("do_not_claim",[]): lines.append(f"- ⛔ DO NOT CLAIM: {d}")
         if s.get("also_reported_by"): lines.append(f"- Also reported by: {len(s['also_reported_by'])} duplicate(s) merged")
+        lines+=competitor_lines(s)
         lines.append("")
     HOME.mkdir(parents=True,exist_ok=True); out=HOME/"digest.md"; out.write_text("\n".join(lines))
     print("\n".join(lines)); print(f"[saved {out}]")
@@ -215,6 +362,7 @@ def cmd_score(a):
     sc,reasons=score(s); acct,fmt=route(s)
     print(f"{s['title']}\nScore: {sc}/100  Route: {acct} / {fmt}  Urgency: {s.get('urgency','-')}")
     for r in reasons: print(" ",r)
+    for line in competitor_lines(s): print(line)
 def cmd_pack(a):
     s=find(a.story)
     if not s: print("Not found. Run `news-karo seed`/`fetch` first."); return 1
@@ -250,6 +398,8 @@ Source: {s.get('url','')}
 """ + "\n".join(f"- {d}" for d in s.get("do_not_claim",[]) or ["Anything not on the primary page."]) + """
 ## ⚠ Unverified (label on screen/caption or leave out)
 """ + "\n".join(f"- {u}" for u in s.get("unverified",[]) or ["None recorded - still verify price/date/availability in-app."]) + f"""
+## Competitor check (last 72h, public YouTube RSS)
+""" + "\n".join(competitor_lines(s)) + """
 ## Rights + AI-disclosure checklist (blocking)
 - [ ] Images/video: own generation/demo or licensed only. API/feed image URL = no rights.
 - [ ] No celebrity/singer/client voice or face cloning without written consent.
@@ -266,6 +416,8 @@ def cmd_sources(a):
     for n,u,p in FEEDS: print(f"  {n:22} {u}")
     print("  Hacker News Algolia    https://hn.algolia.com/api/v1/search_by_date")
     print("  GDELT DOC              https://api.gdeltproject.org/api/v2/doc/doc (cite gdeltproject.org)")
+    print(f"  Competitor watchlist   {WATCHLIST} (YouTube channel RSS, keyless; --init-watchlist to create)")
+    for e in load_watchlist(): print(f"    {'ON ' if e.get('enabled') and (e.get('channel_id') or e.get('rss_url')) else 'off'} {e.get('name','')} {e.get('handle','')}")
     print("Not used as backbone: Google News RSS (personal/non-commercial terms), paid news APIs (not needed for MVP).")
 
 def main():
@@ -278,5 +430,10 @@ def main():
     s=sub.add_parser("score"); s.add_argument("story"); s.set_defaults(fn=cmd_score)
     k=sub.add_parser("pack"); k.add_argument("story"); k.set_defaults(fn=cmd_pack)
     sub.add_parser("sources").set_defaults(fn=cmd_sources)
+    c=sub.add_parser("competitors",help="check whether watchlist creators already posted each story (72h)")
+    c.add_argument("story",nargs="?",help="optional story id/title fragment; default top stories")
+    c.add_argument("--hours",type=int,default=72); c.add_argument("--top",type=int,default=10)
+    c.add_argument("--watchlist",help="path to watchlist JSON"); c.add_argument("--init-watchlist",action="store_true")
+    c.add_argument("--force",action="store_true"); c.set_defaults(fn=cmd_competitors)
     a=p.parse_args(); return a.fn(a) or 0
 if __name__=="__main__": sys.exit(main())

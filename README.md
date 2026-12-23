@@ -1,4 +1,4 @@
-# News Karo by Akhilesh Jonnala
+# News Karo by Akhilesh Jonnala — v1.1
 
 **Verified news → ready script pack. Free for everyone.**
 
@@ -19,7 +19,13 @@ duplicate "breaking" posts. News Karo does the boring, important part:
 5. **Routes it** — which account, which format (reel / carousel / Short /
    long video), and an expiry time so yesterday's news never becomes
    today's reel.
-6. **Hands you a script pack** — hooks, a Telugu script outline, caption
+6. **Checks competitors (v1.1)** — public YouTube RSS watchlist of
+   Telugu/Indian AI + editing creators: **ALREADY POSTED** (who, when,
+   link, public views) / **NOT SEEN** / **UNKNOWN** if a feed fails —
+   never a fake "nobody posted it". Already-posted stories lose score
+   points with the reason printed, and the pack tells you to kill,
+   differentiate with your own Telugu test/cost angle, or proceed.
+7. **Hands you a script pack** — hooks, a Telugu script outline, caption
    with source links, an own-demo-only shot list, and a blocking
    rights + AI-disclosure checklist.
 
@@ -39,13 +45,28 @@ You need Python 3 (already on Mac/Linux; on Windows install from python.org).
 ./bin/news-karo fetch
 ./bin/news-karo board
 
-# 3. Score a story and make its script pack
+# 3. Competitor check: did watchlist creators already post it? (72h)
+./bin/news-karo competitors --init-watchlist   # editable watchlist.json
+./bin/news-karo competitors
+
+# 4. Score a story and make its script pack
 ./bin/news-karo score claude-5-6-telugu
 ./bin/news-karo pack claude-5-6-telugu
 ```
 
 Story cards, the digest and packs are saved under `~/workspace/news-karo/`
 (or `$NEWS_KARO_HOME` if you set it).
+
+## Competitor watchlist
+
+`news-karo competitors --init-watchlist` writes an editable
+`watchlist.json`. Starter channels with verified IDs: Vaibhav Sisinty
+(Indian AI) and Vamsi Bhavani (Telugu tech/AI news). AI Telugu and
+Aasil Khan are placeholders — add their `UC...` channel ID (channel page
+→ About → Share channel → Copy channel ID) and set `"enabled": true`.
+Add your own competitors the same way. Only public YouTube channel RSS
+is read; no login, no Instagram scraping. A failed feed makes the
+result **UNKNOWN**, never **NOT SEEN**.
 
 ## What it deliberately does not do
 
@@ -70,6 +91,6 @@ consent and AI-disclosure labels on your platform.
 Hyderabad. If News Karo saves you an hour, credit "News Karo by Akhilesh
 Jonnala" and tell another creator.
 
-Licence: MIT (see `LICENSE`). Free for everyone, including commercial use.
-The News Karo name/brand is not licensed — credit "News Karo by Akhilesh
-Jonnala" and do not imply endorsement.
+Licence: MIT (see `LICENSE`). Free for everyone, including commercial
+use. The News Karo name/brand is not licensed — credit "News Karo by
+Akhilesh Jonnala" and do not imply endorsement.

@@ -1,0 +1,32 @@
+{
+  "channels": [
+    {
+      "name": "Vaibhav Sisinty",
+      "handle": "@vaibhavsisinty",
+      "channel_id": "UClXAalunTPaX1YV185DWUeg",
+      "enabled": true,
+      "note": "Indian AI creator; channel ID verified from public sources 2026-12-23."
+    },
+    {
+      "name": "Vamsi Bhavani",
+      "handle": "@vamsibhavani",
+      "channel_id": "UC4fxiAHHYmtQB4QYT41isnA",
+      "enabled": true,
+      "note": "Telugu tech/AI news; channel ID verified from public sources 2026-12-23."
+    },
+    {
+      "name": "AI Telugu",
+      "handle": "@AITelugu",
+      "channel_id": "",
+      "enabled": false,
+      "note": "PLACEHOLDER: Telugu AI news channel; add UC... channel ID and set enabled=true."
+    },
+    {
+      "name": "Aasil Khan",
+      "handle": "@aasil_khan_",
+      "channel_id": "",
+      "enabled": false,
+      "note": "PLACEHOLDER: Indian video-editing/AI creator; add UC... channel ID and set enabled=true."
+    }
+  ]
+}
