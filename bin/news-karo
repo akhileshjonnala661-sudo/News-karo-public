@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""News Karo by Akhilesh Jonnala — free-first news-to-script-pack connector.
+
+Discovery only: official RSS/feeds + Hacker News + GDELT (all keyless).
+Never republishes article full text/images, never scrapes behind a
+login/paywall, never posts. Human approval + Publish Gate + Post Karo
+hand-off stay mandatory. Python stdlib only.
+"""
+import argparse, hashlib, json, os, re, sys, time, urllib.request, urllib.parse
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+
+BRAND = "News Karo by Akhilesh Jonnala"
+UA = "NewsKaro/0.1 (+by Akhilesh Jonnala; creator news discovery; contact via owner)"
+HOME = Path(os.environ.get("NEWS_KARO_HOME", Path.home() / "workspace" / "news-karo"))
+STORE = HOME / "stories.json"
+
+# Official / primary feeds first. A feed that 404s is reported, never fatal.
+FEEDS = [
+    ("OpenAI News", "https://openai.com/news/rss.xml", True),
+    ("Google Blog", "https://blog.google/rss/", True),
+    ("Google DeepMind", "https://deepmind.google/blog/rss.xml", True),
+    ("Meta Newsroom", "https://about.fb.com/news/feed/", True),
+    ("Adobe Blog", "https://blog.adobe.com/en/publish/2024/rss.xml", True),
+    ("Runway Research", "https://runwayml.com/research/rss.xml", True),
+    ("Anthropic News", "https://www.anthropic.com/news/rss.xml", True),
+    ("Mistral AI", "https://mistral.ai/rss.xml", True),
+    ("Blackmagic Design", "https://www.blackmagicdesign.com/media/rss.xml", True),
+]
+HN_QUERY = "AI video"
+GDELT_QUERY = '(AI video OR "video editing" OR CapCut OR Claude OR Gemini) sourcelang:english'
+
+SEED = [
+    {"id":"claude-5-6-telugu","title":"Claude Opus/Sonnet 5.6 launched; Telugu voice/dictation reported in beta",
+     "url":"https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6","source":"Anthropic (primary, model launch)",
+     "published":"2026-12-21","primary":True,"urgency":"post-today","expiry":"2027-01-03 (2x paid usage window ends)",
+     "account":"04-ai-eeroju","format":"reel + carousel (also 01 AI-editing tip angle)",
+     "summary":"Sonnet 5.6 is the new free-plan default; eligible paid plans get up to 2x usage 21 Dec-3 Jan. Separately, press reports say Claude voice/dictation added Telugu (beta, all plans).",
+     "hook":"Free Claude just changed - and now it reportedly speaks Telugu. Test it with me, don't just believe the benchmark.",
+     "unverified":["No Anthropic primary page found for the Telugu voice expansion - company statement via press only; verify in-app before filming.","Benchmark numbers are vendor claims, not independent proof."],
+     "do_not_claim":["Do not claim Telugu voice quality/accuracy until tested on camera.","Do not present vendor benchmarks as independent results."]},
+    {"id":"seedance-2-6-capcut","title":"Seedance 2.6 reaches CapCut (outside US), Runway and Dreamina",
+     "url":"https://informopedia.net/what-is-seedance-2-6/","source":"Secondary reporting citing ByteDance/BytePlus",
+     "published":"2026-12-18","primary":False,"urgency":"today-this-week","expiry":"2026-12-30 (launch window, verify offers in app)",
+     "account":"01-akhilesh-jonnala","format":"AI-editing tips reel",
+     "summary":"Reported 4-30s clips, native audio, up to 4K claim; usable via CapCut outside US / Runway / Dreamina. Honest angle: cost per usable wedding shot after retakes.",
+     "hook":"30-second AI clip in CapCut - what does one usable wedding shot actually cost after retakes?",
+     "unverified":["No ByteDance primary page retrieved; specs/prices are secondary-reported.","A 45s claim in some coverage conflicts with 30s reporting.","Quality/'best model' claims unverified."],
+     "do_not_claim":["Do not claim 45 seconds.","Do not quote a rupee cost until checked in CapCut/Runway.","Do not repost ByteDance/CapCut demo reels."]},
+    {"id":"meta-muse-video-2","title":"Meta Muse Video 2 and Image 2 roll into Instagram, Edits and WhatsApp",
+     "url":"https://about.fb.com/news/2026/12/introducing-muse-image-2-muse-video-2-new-ai-features/amp/","source":"Meta Newsroom (primary)",
+     "published":"2026-12-16","primary":True,"urgency":"this-week","expiry":"evergreen tutorial after rollout",
+     "account":"01-akhilesh-jonnala","format":"AI-editing tips reel + 04-ai-eeroju update",
+     "summary":"Clips up to 30s with synced audio, extend/multi-scene, reference continuity; generated media carries Content Seal watermark. Film only what your account actually shows.",
+     "hook":"Your Edits app just got a 30-second AI video model. Here is what to try, and what watermark it carries.",
+     "unverified":["Meta primary post gives no price and no country list; secondary price claims unverified.","India/account rollout is account-dependent."],
+     "do_not_claim":["Do not quote a per-second price.","Do not strip Content Seal / AI label."]},
+    {"id":"cci-whatsapp-rival-ai","title":"India CCI to examine Meta blocking rival AI agents on WhatsApp",
+     "url":"https://www.reuters.com/world/whatsapp-hit-with-india-antitrust-scrutiny-over-its-blocking-rival-ai-agents-2026-12-22/","source":"Reuters reporting",
+     "published":"2026-12-22","primary":False,"urgency":"post-today","expiry":"2026-12-24 (news window)",
+     "account":"04-ai-eeroju","format":"daily AI reel (careful wording)",
+     "summary":"Reuters: CCI will examine allegations that Meta blocked rival general-purpose AI agents on WhatsApp (blocked 14 Dec; Meta Muse entered India 16 Dec; filing 19 Dec). Creator lesson: don't build your whole workflow inside one app.",
+     "hook":"WhatsApp blocked rival AIs, then launched its own in India 2 days later. Now CCI will examine it - allegation, not verdict.",
+     "unverified":["Allegation/examination only - not a finding against Meta."],
+     "do_not_claim":["Do not say Meta is guilty / broke the law.","Do not present Reuters reporting as your own investigation; cite Reuters."]},
+    {"id":"shreya-ghoshal-ai-voice","title":"Bombay HC interim order restrains AI cloning of Shreya Ghoshal's voice",
+     "url":"https://www.thehindu.com/news/national/bombay-high-court-restrains-ai-platforms-from-using-shreya-ghoshals-voice/article71841885.ece","source":"The Hindu / Bar and Bench reporting",
+     "published":"2026-12-17","primary":False,"urgency":"this-week-evergreen","expiry":"evergreen; refresh at 30 Mar 2027 hearing",
+     "account":"01-akhilesh-jonnala","format":"AI-editing tips reel + carousel (wedding editors)",
+     "summary":"Interim order (17 Dec) restrains named AI platforms from unauthorised use of her name/voice/image. Rule for editors: written consent, or don't clone a singer/client voice.",
+     "hook":"Editors: cloning a singer's voice for a wedding film is now a court-tested risk in India.",
+     "unverified":["Interim order, not final judgment; court order itself not retrieved."],
+     "do_not_claim":["Do not demo a cloned Shreya Ghoshal voice or use her songs/photos.","This is awareness, not legal advice."]},
+]
+
+def now(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
+def slug(t): return re.sub(r"[^a-z0-9]+","-",t.lower()).strip("-")[:64] or hashlib.sha1(t.encode()).hexdigest()[:10]
+def load():
+    if STORE.exists():
+        try: return json.loads(STORE.read_text())
+        except Exception: return []
+    return []
+def save(stories):
+    HOME.mkdir(parents=True, exist_ok=True)
+    STORE.write_text(json.dumps(stories, indent=2, ensure_ascii=False))
+def tokens(t): return set(re.findall(r"[a-z0-9]+", t.lower())) - {"the","a","an","to","of","in","on","for","and","with","is","are","new"}
+def dedupe(stories):
+    """Cluster near-duplicate titles (Jaccard >= 0.55); keep primary/first, list merged sources."""
+    out=[]
+    for s in stories:
+        hit=None
+        for o in out:
+            a,b=tokens(s["title"]),tokens(o["title"])
+            if a and b and len(a&b)/len(a|b) >= 0.55: hit=o; break
+        if hit:
+            hit.setdefault("also_reported_by",[]).append({"source":s.get("source",""),"url":s.get("url","")})
+            if s.get("primary") and not hit.get("primary"):
+                hit["url"],hit["source"],hit["primary"]=s["url"],s["source"],True
+        else:
+            s.setdefault("also_reported_by",[]); out.append(s)
+    return out
+
+SIGNALS=[("telugu",18,"Telugu relevance"),("india",12,"India relevance"),("free",10,"free tier / try-able today"),
+ ("capcut",14,"CapCut = phone editors already use it"),("edits app",10,"Edits/Instagram native"),
+ ("premiere",10,"Premiere workflow"),("davinci",10,"DaVinci workflow"),("video",8,"video-editing utility"),
+ ("editing",8,"editing utility"),("wedding",10,"wedding-film use"),("voice",6,"voice workflow"),
+ ("whatsapp",8,"WhatsApp = client channel in India"),("instagram",6,"Instagram-native")]
+RISKS=[("court",-6,"legal sensitivity"),("injunction",-6,"legal sensitivity"),("antitrust",-4,"allegation - careful wording"),
+ ("clone",-4,"likeness/voice consent risk"),("benchmark",-3,"vendor-claim risk")]
+def score(s):
+    text=(s.get("title","")+" "+s.get("summary","")).lower(); total=20; reasons=["base 20"]
+    for kw,pts,why in SIGNALS+RISKS:
+        if kw in text: total+=pts; reasons.append(f"{pts:+d} {why} ('{kw}')")
+    if s.get("primary"): total+=12; reasons.append("+12 primary/official source")
+    else: total-=6; reasons.append("-6 no primary source yet")
+    for u in s.get("unverified",[]): total-=4; reasons.append("-4 unverified: "+u[:70])
+    urg={"post-today":12,"today-this-week":8,"this-week":5,"this-week-evergreen":3}.get(s.get("urgency",""),0)
+    if urg: total+=urg; reasons.append(f"+{urg} urgency {s.get('urgency')}")
+    return max(0,min(100,total)), reasons
+def route(s):
+    if s.get("account"): return s["account"], s.get("format","reel")
+    t=(s["title"]+" "+s.get("summary","")).lower()
+    if any(k in t for k in ("capcut","premiere","davinci","editing","wedding","edits app")):
+        return "01-akhilesh-jonnala","AI-editing tips reel"
+    return "04-ai-eeroju","daily AI reel + carousel"
+
+def get(url, timeout=12):
+    req=urllib.request.Request(url, headers={"User-Agent":UA,"Accept":"application/rss+xml, application/json, text/xml, */*"})
+    with urllib.request.urlopen(req, timeout=timeout) as r: return r.read()
+def parse_feed(name,url,primary,limit):
+    root=ET.fromstring(get(url)); items=[]
+    for it in root.iter():
+        if it.tag.rsplit("}",1)[-1] in ("item","entry"):
+            d={}
+            for c in it:
+                tag=c.tag.rsplit("}",1)[-1]
+                if tag=="link": d["url"]=c.get("href") or (c.text or "").strip()
+                elif tag in ("title","pubDate","published","updated","description","summary"):
+                    d[tag]=re.sub(r"<[^>]+>"," ",c.text or "").strip()
+            if d.get("title") and d.get("url"):
+                items.append({"id":slug(d["title"]),"title":d["title"][:180],"url":d["url"],"source":name,
+                  "published":(d.get("pubDate") or d.get("published") or d.get("updated") or "")[:40],
+                  "primary":primary,"summary":(d.get("description") or d.get("summary") or "")[:280],
+                  "unverified":[],"do_not_claim":[],"urgency":"this-week"})
+            if len(items)>=limit: break
+    return items
+def fetch_hn(limit):
+    q=urllib.parse.urlencode({"query":HN_QUERY,"tags":"story","hitsPerPage":limit})
+    data=json.loads(get(f"https://hn.algolia.com/api/v1/search_by_date?{q}"))
+    return [{"id":slug(h.get("title") or str(h.get("objectID"))),"title":h.get("title") or "","url":h.get("url") or f"https://news.ycombinator.com/item?id={h.get('objectID')}",
+      "source":"Hacker News (signal only)","published":(h.get("created_at") or "")[:10],"primary":False,
+      "summary":"Community signal - verify on the primary page before use.","unverified":["HN is a lead, not a source."],
+      "do_not_claim":[],"urgency":"this-week"} for h in data.get("hits",[]) if h.get("title")]
+def fetch_gdelt(limit):
+    q=urllib.parse.urlencode({"query":GDELT_QUERY,"mode":"artlist","maxrecords":limit,"format":"json","sort":"datedesc"})
+    data=json.loads(get(f"https://api.gdeltproject.org/api/v2/doc/doc?{q}",timeout=15))
+    return [{"id":slug(a.get("title") or a.get("url","")),"title":a.get("title") or "","url":a.get("url") or "",
+      "source":f"GDELT / {a.get('domain','')} (cite gdeltproject.org)","published":(a.get("seendate") or "")[:8],
+      "primary":False,"summary":"Metadata only - open the publisher page; no republication rights.",
+      "unverified":["GDELT metadata only; verify on publisher/primary page."],"do_not_claim":[],"urgency":"this-week"}
+      for a in data.get("articles",[]) if a.get("title") and a.get("url")]
+
+def cmd_fetch(a):
+    stories=load(); results=[]
+    for name,url,primary in FEEDS:
+        try:
+            got=parse_feed(name,url,primary,a.limit); stories+=got; results.append((name,f"OK {len(got)}"))
+        except Exception as e: results.append((name,f"FAIL {type(e).__name__}: {str(e)[:90]}"))
+        time.sleep(0.4)
+    for name,fn in (("Hacker News Algolia",fetch_hn),("GDELT DOC",fetch_gdelt)):
+        try:
+            got=fn(a.limit); stories+=got; results.append((name,f"OK {len(got)}"))
+        except Exception as e: results.append((name,f"FAIL {type(e).__name__}: {str(e)[:90]}"))
+    stories=dedupe(stories)
+    for s in stories: s["score"],s["score_reasons"]=score(s)
+    save(stories)
+    print(f"{BRAND} — fetch {now()}")
+    for n,r in results: print(f"  {n:22} {r}")
+    print(f"Board: {len(stories)} clustered stories -> {STORE}")
+    print("Discovery only. Verify on primary page, human approval, Publish Gate, then Post Karo hand-off.")
+def cmd_seed(a):
+    stories=dedupe(load()+[dict(s) for s in SEED])
+    for s in stories: s["score"],s["score_reasons"]=score(s)
+    save(stories); print(f"Seeded {len(SEED)} sample stories (23 Dec 2026 report). Board: {len(stories)} -> {STORE}")
+def ranked():
+    st=load()
+    for s in st:
+        if "score" not in s: s["score"],s["score_reasons"]=score(s)
+    return sorted(st,key=lambda s:-s["score"])
+def cmd_digest(a):
+    st=ranked()[:a.top]
+    lines=[f"# News Karo digest — {BRAND}","","Ranked story cards. Verify before posting; unverified items stay labelled.",""]
+    for i,s in enumerate(st,1):
+        acct,fmt=route(s)
+        lines+=[f"## {i}. [{s['score']}/100] {s['title']}",
+          f"- Source: {s.get('source','')} | {s.get('published','')} | {'PRIMARY' if s.get('primary') else 'not primary'}",
+          f"- Link: {s.get('url','')}",f"- Route: {acct} / {fmt} | Urgency: {s.get('urgency','-')} | Expiry: {s.get('expiry','-')}",
+          f"- Why: {'; '.join(s.get('score_reasons',[])[:6])}"]
+        if s.get("summary"): lines.append(f"- Summary (own words): {s['summary']}")
+        for u in s.get("unverified",[]): lines.append(f"- ⚠ UNVERIFIED: {u}")
+        for d in s.get("do_not_claim",[]): lines.append(f"- ⛔ DO NOT CLAIM: {d}")
+        if s.get("also_reported_by"): lines.append(f"- Also reported by: {len(s['also_reported_by'])} duplicate(s) merged")
+        lines.append("")
+    HOME.mkdir(parents=True,exist_ok=True); out=HOME/"digest.md"; out.write_text("\n".join(lines))
+    print("\n".join(lines)); print(f"[saved {out}]")
+def find(q):
+    st=ranked()
+    for s in st:
+        if s["id"]==q or q.lower() in s["title"].lower(): return s
+    return None
+def cmd_score(a):
+    s=find(a.story)
+    if not s: print("Not found. Run `news-karo seed` or `news-karo fetch`, then `news-karo digest`."); return 1
+    sc,reasons=score(s); acct,fmt=route(s)
+    print(f"{s['title']}\nScore: {sc}/100  Route: {acct} / {fmt}  Urgency: {s.get('urgency','-')}")
+    for r in reasons: print(" ",r)
+def cmd_pack(a):
+    s=find(a.story)
+    if not s: print("Not found. Run `news-karo seed`/`fetch` first."); return 1
+    sc,reasons=score(s); acct,fmt=route(s); hook=s.get("hook") or s["title"]
+    md=f"""# Script pack — {s['title']}
+{BRAND} | score {sc}/100 | route: {acct} / {fmt} | urgency: {s.get('urgency','-')} | expiry: {s.get('expiry','set before production')}
+Status: DRAFT — human approval required. Never post directly; Publish Gate PASS, then Post Karo hand-off only.
+
+## Hooks (pick one, no exaggeration)
+1. {hook}
+2. Editors, idi mee workflow ni marchesthunda? Test chesi cheptha.
+3. Headline nammakandi — primary source chusi, demo chesi decide cheddam.
+
+## Telugu script outline (35-50s, clean spoken Telugu, English tool names)
+- 0-3s Hook: {hook}
+- 3-15s What actually happened (own words only): {s.get('summary','Verify on primary page, then write this line.')}
+- 15-35s Own demo: screen-record YOUR account/test. No copied demo video, no publisher images.
+- 35-45s Honest limit/cost/risk + who should skip it.
+- 45-50s CTA: Comment keyword, full details pampisthaanu. (Set keyword before production.)
+
+## Caption (draft)
+{hook}
+Source: {s.get('url','')}
+#AIEditing #VideoEditing #TeluguEditor #AIUpdates
+
+## Shot list (own-demo only)
+1. Face/Dev hook frame 1, hook text readable, no text on face.
+2. Full-frame own screen recording of the test.
+3. Result close-up + one failure/limit shot (honesty = trust).
+4. CTA frame with comment keyword.
+
+## ⛔ Do not claim
+""" + "\n".join(f"- {d}" for d in s.get("do_not_claim",[]) or ["Anything not on the primary page."]) + """
+## ⚠ Unverified (label on screen/caption or leave out)
+""" + "\n".join(f"- {u}" for u in s.get("unverified",[]) or ["None recorded - still verify price/date/availability in-app."]) + f"""
+## Rights + AI-disclosure checklist (blocking)
+- [ ] Images/video: own generation/demo or licensed only. API/feed image URL = no rights.
+- [ ] No celebrity/singer/client voice or face cloning without written consent.
+- [ ] Realistic AI media: declare at upload + platform AI label ON. Never strip watermarks.
+- [ ] Music via Edit Music; Publish Gate PASS before Post Karo hand-off.
+- [ ] Source credited + linked in caption. Summary in own words, no copied text.
+
+## Score reasons
+""" + "\n".join(f"- {r}" for r in reasons) + "\n"
+    outdir=HOME/"packs"; outdir.mkdir(parents=True,exist_ok=True)
+    out=outdir/f"{s['id']}-pack.md"; out.write_text(md); print(md); print(f"[saved {out}]")
+def cmd_sources(a):
+    print(BRAND+"\nOfficial feeds (keyless, discovery only):")
+    for n,u,p in FEEDS: print(f"  {n:22} {u}")
+    print("  Hacker News Algolia    https://hn.algolia.com/api/v1/search_by_date")
+    print("  GDELT DOC              https://api.gdeltproject.org/api/v2/doc/doc (cite gdeltproject.org)")
+    print("Not used as backbone: Google News RSS (personal/non-commercial terms), paid news APIs (not needed for MVP).")
+
+def main():
+    p=argparse.ArgumentParser(prog="news-karo",description=BRAND+" — verified news -> scored, routed script packs. Never posts.")
+    sub=p.add_subparsers(dest="cmd",required=True)
+    f=sub.add_parser("fetch"); f.add_argument("--limit",type=int,default=8); f.set_defaults(fn=cmd_fetch)
+    sub.add_parser("seed").set_defaults(fn=cmd_seed)
+    for name in ("digest","board"):
+        d=sub.add_parser(name); d.add_argument("--top",type=int,default=10); d.set_defaults(fn=cmd_digest)
+    s=sub.add_parser("score"); s.add_argument("story"); s.set_defaults(fn=cmd_score)
+    k=sub.add_parser("pack"); k.add_argument("story"); k.set_defaults(fn=cmd_pack)
+    sub.add_parser("sources").set_defaults(fn=cmd_sources)
+    a=p.parse_args(); return a.fn(a) or 0
+if __name__=="__main__": sys.exit(main())
